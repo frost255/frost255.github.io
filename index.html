@@ -221,7 +221,6 @@
 </head>
 <body>
 
-    <!-- หน้า 1: เลือกโหมด -->
     <div id="screen-mode" class="screen active">
         <h1>⚡ Speed Math Game</h1>
         <h2>เลือกโหมด</h2>
@@ -237,7 +236,6 @@
         </div>
     </div>
 
-    <!-- หน้า 2: เลือกเล่นคนเดียว / 1v1 -->
     <div id="screen-player-type" class="screen">
         <h2 id="title-selected-mode"></h2>
         <button onclick="selectPlayerType('single')">เล่นคนเดียว (Single Player)</button>
@@ -246,7 +244,6 @@
         <button onclick="changeScreen('screen-mode')">⬅ Back</button>
     </div>
 
-    <!-- หน้า 3: สร้าง/เข้าห้อง -->
     <div id="screen-room-setup" class="screen">
         <h2>🎮 1v1 Matchmaking</h2>
         <p id="firebase-status" style="color:#aaa; font-size:14px;">กำลังเชื่อมต่อ Firebase...</p>
@@ -259,7 +256,6 @@
         <button onclick="changeScreen('screen-player-type')">⬅ Back</button>
     </div>
 
-    <!-- หน้า 4: ลobby -->
     <div id="screen-lobby" class="screen">
         <h2>🏠 Room: <span id="display-room-code" style="color:#ffcc00;">XXXX</span></h2>
         <p id="lobby-status" style="color:#aaa;">กำลังรอผู้เล่นคนที่ 2...</p>
@@ -267,13 +263,12 @@
         <div id="lobby-result-panel" class="lobby-result" style="display:none;">
             <h4 id="lobby-result-title">🏆 ผลการแข่งขัน</h4>
             <div id="lobby-result-content"></div>
-             <button id="guest-rematch-btn" onclick="rematch1v1()" style="display:block; margin-top:12px; width:100%;">🔁 เล่นอีกรอบ</button>
+            <button id="guest-rematch-btn" onclick="rematch1v1()" style="display:block; margin-top:12px; width:100%;">🔁 เล่นอีกรอบ</button>
         </div>
         <br>
         <button onclick="leaveRoom()">ออกจากห้อง</button>
     </div>
 
-    <!-- หน้า 5: นับถอยหลัง -->
     <div id="screen-countdown" class="screen">
         <h2>เตรียมตัว!</h2>
         <div id="countdown-number">3</div>
@@ -281,7 +276,6 @@
         <button class="btn-danger" onclick="surrender()">🏳️ ยอมแพ้</button>
     </div>
 
-    <!-- หน้า 6: เล่นเกม -->
     <div id="screen-game" class="screen">
         <div class="numbers">ตัวเลข: <span id="nums"></span></div>
         <div class="numbers">เป้าหมาย: <span id="target"></span></div>
@@ -303,7 +297,6 @@
         </div>
     </div>
 
-    <!-- หน้า 7: ผลลัพธ์ -->
     <div id="screen-result" class="screen">
         <h2>🏆 ผลการแข่งขัน</h2>
         <h1 id="result-text" style="color:#ffcc00;"></h1>
@@ -325,6 +318,9 @@
             appId: "1:669751261090:web:d1d13219a7aba6bedee4fb"
         };
 
+        const UNANSWERED = -999;
+        const NO_ANSWER = -999999;
+
         let db = null;
         let firebaseReady = false;
 
@@ -334,6 +330,13 @@
             db.ref('.info/connected').on('value', snap => {
                 firebaseReady = snap.val() === true;
                 updateFirebaseStatus();
+                if (!firebaseReady || !roomCode || !db || leavingRoom) return;
+                const presence = myRole === 'host' ? { hostPresent: true } : { guestPresent: true };
+                roomRef().once('value').then(roomSnap => {
+                    if (!roomSnap.exists() || leavingRoom || !roomCode) return;
+                    roomRef().update(presence).catch(err => console.error(err));
+                    attachPresence();
+                });
             });
         } catch (e) {
             console.error(e);
@@ -368,7 +371,8 @@
                 msg = 'เปิดไฟล์จากเครื่อง (file://) อาจทำให้ Firebase ใช้ไม่ได้ — ลองเปิดผ่าน Live Server';
             }
 
-            document.getElementById('room-setup-msg').textContent = '❌ ' + msg;
+            const el = document.getElementById('room-setup-msg');
+            if (el) el.textContent = '❌ ' + msg;
         }
 
         function setRoomButtonsLoading(loading) {
@@ -381,28 +385,75 @@
         let roomCode = '';
         let myRole = '';
         let isHost = false;
-
-        let roomStatus = "waiting";
+        let roomStatus = 'waiting';
+        let lastRoomData = null;
+        let phase = 'menu';
 
         let numbers = [];
         let target = 0;
         let timeLeft = 60;
         let gameTimer = null;
+        let countdownTimer = null;
+        let countdownGen = 0;
         let answered = false;
         let myResult = null;
         let countdownRunning = false;
         let resultShown = false;
-        let guestClickedRematch = false;  // ✅ ตัวแปรใหม่ เพื่อติดตามว่า guest กดปุ่มแล้วหรือยัง
+        let resultRoundKey = '';
+        let resultWriteSent = false;
+        let opponentLeftHandled = false;
+        let startLock = false;
+        let leavingRoom = false;
 
         const HISTORY_KEY = 'speedMathHistory';
 
+        function escapeHtml(value) {
+            return String(value ?? '').replace(/[&<>"']/g, ch => ({
+                '&': '&amp;',
+                '<': '&lt;',
+                '>': '&gt;',
+                '"': '&quot;',
+                "'": '&#39;'
+            }[ch]));
+        }
+
+        function emptyRoomFields(extra) {
+            return Object.assign({
+                mode: currentMode,
+                status: 'waiting',
+                hostPresent: true,
+                guestPresent: false,
+                target: 0,
+                numbers: '',
+                hostAnswer: UNANSWERED,
+                guestAnswer: UNANSWERED,
+                hostExpr: '',
+                guestExpr: '',
+                surrenderedBy: '',
+                guestReadyForRematch: false
+            }, extra || {});
+        }
+
+        function freshRoundFields(nums, tgt) {
+            return {
+                status: 'countdown',
+                target: tgt,
+                numbers: nums.join(','),
+                hostAnswer: UNANSWERED,
+                guestAnswer: UNANSWERED,
+                hostExpr: '',
+                guestExpr: '',
+                surrenderedBy: '',
+                guestReadyForRematch: false
+            };
+        }
+
         function saveGameHistory(entry) {
             try {
-                let history = JSON.parse(localStorage.getItem(HISTORY_KEY) || '[]');
-                history.unshift({
-                    ...entry,
+                const history = JSON.parse(localStorage.getItem(HISTORY_KEY) || '[]');
+                history.unshift(Object.assign({}, entry, {
                     date: new Date().toLocaleString('th-TH', { dateStyle: 'short', timeStyle: 'short' })
-                });
+                }));
                 localStorage.setItem(HISTORY_KEY, JSON.stringify(history.slice(0, 5)));
                 renderHistory();
             } catch (e) {
@@ -439,38 +490,72 @@
                     timeout: 'หมดเวลา', surrender: 'ยอมแพ้', done: 'จบเกม'
                 }[h.outcome] || h.outcome;
 
+                const exprLine = h.myExpr
+                    ? `<div>คุณ: ${escapeHtml(h.myExpr)} → ${h.myValue ?? '—'} (ห่าง ${h.myDiff ?? '—'})</div>`
+                    : '';
+                const noteLine = h.note
+                    ? `<div style="color:#aaa;">${escapeHtml(h.note)}</div>`
+                    : '';
+
                 return `<div class="history-item">
-                    <div><b class="${outcomeClass}">${outcomeLabel}</b> · ${typeLabel} · ${modeLabel} · ${h.date}</div>
-                    <div>เป้า <b>${h.target}</b> | ตัวเลข [${h.numbers}]</div>
-                    ${h.myExpr ? `<div>คุณ: ${h.myExpr} → ${h.myValue ?? '—'} (ห่าง ${h.myDiff ?? '—'})</div>` : ''}
-                    ${h.note ? `<div style="color:#aaa;">${h.note}</div>` : ''}
+                    <div><b class="${outcomeClass}">${escapeHtml(outcomeLabel)}</b> · ${typeLabel} · ${modeLabel} · ${escapeHtml(h.date)}</div>
+                    <div>เป้า <b>${escapeHtml(h.target)}</b> | ตัวเลข [${escapeHtml(h.numbers)}]</div>
+                    ${exprLine}
+                    ${noteLine}
                 </div>`;
             }).join('');
         }
 
-        function rematch1v1() {
-            if (!roomCode || !db) return;
+        function answerRoundKey(data) {
+            return [data.target, data.numbers, data.hostAnswer, data.guestAnswer, data.surrenderedBy || ''].join('|');
+        }
 
-            resultShown = false;
+        function bothAnswersIn(data) {
+            return data.hostAnswer !== UNANSWERED && data.guestAnswer !== UNANSWERED;
+        }
+
+        function stopCountdown() {
+            countdownGen++;
             countdownRunning = false;
-            answered = false;
-
-            if (myRole === 'guest') {
-                // ✅ ลูกห้องกดปุ่ม → บอก host ว่า guest พร้อมแล้ว
-                guestClickedRematch = true;
-                db.ref('rooms/' + roomCode).update({ guestReadyForRematch: true })
-                    .catch(err => console.error('Failed to update guestReadyForRematch:', err));
-                
-                // ซ่อนปุ่มลูกห้องหลังกด
-                document.getElementById('guest-rematch-btn').disabled = true;
-                document.getElementById('guest-rematch-btn').textContent = '⏳ รอเจ้าของห้องเริ่มเกม...';
-                
-                document.getElementById('lobby-status').innerText = 'รอเจ้าของห้องเริ่มรอบใหม่...';
-                listenToRoom();
-            } else if (myRole === 'host') {
-                // ✅ หัวห้องกดปุ่ม → อัปเดต guestReadyForRematch เป็น false แล้ว hostTriggerStart
-                hostTriggerStart();
+            if (countdownTimer) {
+                clearInterval(countdownTimer);
+                countdownTimer = null;
             }
+        }
+
+        function stopGameTimer() {
+            if (gameTimer) {
+                clearInterval(gameTimer);
+                gameTimer = null;
+            }
+        }
+
+        function resetRoundGuards() {
+            resultShown = false;
+            resultRoundKey = '';
+            resultWriteSent = false;
+            opponentLeftHandled = false;
+            answered = false;
+            myResult = null;
+        }
+
+        function roomRef() {
+            return db.ref('rooms/' + roomCode);
+        }
+
+        function attachPresence() {
+            if (!db || !roomCode) return;
+            const ref = roomRef();
+            if (myRole === 'host') {
+                ref.onDisconnect().update({ hostPresent: false });
+            } else {
+                ref.onDisconnect().update({ guestPresent: false });
+            }
+        }
+
+        function cancelPresence() {
+            if (!db || !roomCode) return;
+            roomRef().onDisconnect().cancel();
         }
 
         function changeScreen(id) {
@@ -488,10 +573,13 @@
         function selectPlayerType(type) {
             if (type === 'single') {
                 isMultiplayer = false;
+                myRole = '';
+                roomCode = '';
                 startSinglePlayerGame();
             } else {
                 isMultiplayer = true;
                 changeScreen('screen-room-setup');
+                updateFirebaseStatus();
             }
         }
 
@@ -514,10 +602,19 @@
             return Math.floor(Math.random() * (max - min + 1)) + min;
         }
 
-        // ── Firebase Multiplayer ──
-
         function generateRoomCode() {
             return Math.floor(1000 + Math.random() * 9000).toString();
+        }
+
+        function enterLobby(statusText) {
+            phase = 'lobby';
+            document.getElementById('display-room-code').innerText = roomCode;
+            document.getElementById('lobby-status').innerText = statusText;
+            document.getElementById('start-game-btn').style.display = 'none';
+            document.getElementById('lobby-result-panel').style.display = 'none';
+            changeScreen('screen-lobby');
+            listenToRoom();
+            attachPresence();
         }
 
         function createNewRoom() {
@@ -526,40 +623,31 @@
             setRoomButtonsLoading(true);
             document.getElementById('room-setup-msg').textContent = 'กำลังสร้างห้อง...';
 
-            roomCode = generateRoomCode();
-            myRole = 'host';
-            isHost = true;
+            const payload = emptyRoomFields();
+            let attempts = 0;
 
-            db.ref('rooms/' + roomCode).once('value')
-                .then(snap => {
-                    if (snap.exists()) {
-                        roomCode = generateRoomCode();
+            function tryCreate() {
+                attempts++;
+                const code = generateRoomCode();
+                return db.ref('rooms/' + code).transaction(current => {
+                    if (current !== null) return;
+                    return payload;
+                }).then(result => {
+                    if (!result.committed) {
+                        if (attempts >= 6) throw new Error('สร้างห้องไม่สำเร็จ ลองอีกครั้ง');
+                        return tryCreate();
                     }
-                    return db.ref('rooms/' + roomCode).set({
-                        mode: currentMode,
-                        status: 'waiting',
-                        hostPresent: true,
-                        guestPresent: false,
-                        target: 0,
-                        numbers: '',
-                        hostAnswer: -999,
-                        guestAnswer: -999,
-                        hostExpr: '',
-                        guestExpr: '',
-                        surrenderedBy: '',
-                        guestReadyForRematch: false  // ✅ เพิ่มฟิลด์นี้
-                    });
-                })
-                .then(() => {
+                    roomCode = code;
+                    myRole = 'host';
+                    isHost = true;
+                    isMultiplayer = true;
+                    resetRoundGuards();
                     document.getElementById('room-setup-msg').textContent = '';
-                    document.getElementById('display-room-code').innerText = roomCode;
-                    document.getElementById('lobby-status').innerText = 'กำลังรอผู้เล่นคนที่ 2...';
-                    document.getElementById('start-game-btn').style.display = 'none';
-                    document.getElementById('lobby-result-panel').style.display = 'none';
-                    guestClickedRematch = false;
-                    changeScreen('screen-lobby');
-                    listenToRoom();
-                })
+                    enterLobby('กำลังรอผู้เล่นคนที่ 2...');
+                });
+            }
+
+            tryCreate()
                 .catch(err => showRoomError(err, 'create'))
                 .finally(() => setRoomButtonsLoading(false));
         }
@@ -568,7 +656,7 @@
             if (!db) return showRoomError({ message: 'Firebase ยังไม่พร้อม' }, 'join');
 
             const input = document.getElementById('room-code-input').value.trim();
-            if (input.length !== 4) {
+            if (!/^\d{4}$/.test(input)) {
                 document.getElementById('room-setup-msg').textContent = '❌ กรุณาใส่รหัสห้อง 4 หลัก';
                 return;
             }
@@ -576,206 +664,311 @@
             setRoomButtonsLoading(true);
             document.getElementById('room-setup-msg').textContent = 'กำลังเข้าห้อง...';
 
-            roomCode = input;
-            myRole = 'guest';
-            isHost = false;
-
-            db.ref('rooms/' + roomCode).once('value')
-                .then(snap => {
-                    if (!snap.exists()) throw new Error('ไม่พบห้องนี้');
-                    const data = snap.val();
-                    if (data.status !== 'waiting') throw new Error('ห้องนี้เริ่มเกมแล้วหรือเต็มแล้ว');
-
-                    currentMode = data.mode;
-                    return db.ref('rooms/' + roomCode).update({ guestPresent: true, status: 'ready', guestReadyForRematch: false });
-                })
-                .then(() => {
-                    document.getElementById('room-setup-msg').textContent = '';
-                    document.getElementById('display-room-code').innerText = roomCode;
-                    document.getElementById('lobby-status').innerText = 'เชื่อมต่อแล้ว! รอเจ้าของห้องเริ่มเกม...';
-                    document.getElementById('start-game-btn').style.display = 'none';
-                    document.getElementById('lobby-result-panel').style.display = 'none';
-                    guestClickedRematch = false;
-                    changeScreen('screen-lobby');
-                    listenToRoom();
-                })
-                .catch(err => showRoomError(err, 'join'))
-                .finally(() => setRoomButtonsLoading(false));
+            db.ref('rooms/' + input).transaction(room => {
+                if (!room) return;
+                if (room.status !== 'waiting' || room.guestPresent) return;
+                room.guestPresent = true;
+                room.status = 'ready';
+                room.guestReadyForRematch = false;
+                return room;
+            }).then(result => {
+                if (!result.committed) {
+                    throw new Error(result.snapshot.exists() ? 'ห้องนี้เริ่มเกมแล้วหรือเต็มแล้ว' : 'ไม่พบห้องนี้');
+                }
+                const data = result.snapshot.val();
+                roomCode = input;
+                myRole = 'guest';
+                isHost = false;
+                isMultiplayer = true;
+                currentMode = data.mode || 'normal';
+                resetRoundGuards();
+                document.getElementById('room-setup-msg').textContent = '';
+                enterLobby('เชื่อมต่อแล้ว! รอเจ้าของห้องเริ่มเกม...');
+            }).catch(err => showRoomError(err, 'join'))
+              .finally(() => setRoomButtonsLoading(false));
         }
 
         function listenToRoom() {
             if (!db || !roomCode) return;
-            db.ref('rooms/' + roomCode).off('value');
-            db.ref('rooms/' + roomCode).on('value', snap => {
-                if (!snap.exists()) return;
+            const ref = roomRef();
+            ref.off('value');
+            ref.on('value', snap => {
+                if (leavingRoom) return;
+                if (!snap.exists()) {
+                    handleRoomClosed();
+                    return;
+                }
+
                 const data = snap.val();
-                
-                roomStatus = data.status;
+                lastRoomData = data;
+                roomStatus = data.status || 'waiting';
+
+                if (data.status === 'surrendered' && data.surrenderedBy && data.surrenderedBy !== myRole) {
+                    showOpponentSurrender(data.surrenderedBy);
+                    return;
+                }
+
+                if (myRole === 'host' && data.guestPresent === false && (phase === 'playing' || phase === 'countdown')) {
+                    handleOpponentLeft();
+                    return;
+                }
+
+                if (myRole === 'guest' && data.hostPresent === false) {
+                    if (phase === 'playing' || phase === 'countdown') {
+                        handleOpponentLeft();
+                        return;
+                    }
+                    if (phase === 'lobby') {
+                        handleRoomClosed();
+                        return;
+                    }
+                }
 
                 if (myRole === 'host') {
-                    if (data.status === 'ready') {
+                    const startBtn = document.getElementById('start-game-btn');
+                    if (data.status === 'ready' && phase === 'lobby') {
                         document.getElementById('lobby-status').innerText = 'ผู้เล่นคนที่ 2 พร้อมแล้ว!';
-                        document.getElementById('start-game-btn').style.display = 'inline-block';
-                    } else if (data.status === 'waiting') {
+                        startBtn.style.display = 'inline-block';
+                    } else if (data.status === 'waiting' && phase === 'lobby') {
                         document.getElementById('lobby-status').innerText = 'กำลังรอผู้เล่นคนที่ 2...';
-                        document.getElementById('start-game-btn').style.display = 'none';
+                        startBtn.style.display = 'none';
+                    }
+                    updateHostRematchButton(data);
+                }
+
+                if (data.status === 'countdown' && phase !== 'countdown' && phase !== 'playing') {
+                    const nums = String(data.numbers || '').split(',').filter(Boolean).map(Number);
+                    if (nums.length && nums.every(n => Number.isFinite(n))) {
+                        runCountdown(Number(data.target), nums);
                     }
                 }
 
-                if (data.status === 'countdown' && !countdownRunning) {
-                    runCountdown(data.target, data.numbers.split(',').map(Number));
-                }
-
-                if (data.status === 'playing') {
-                    const oppDone = myRole === 'host' ? data.guestAnswer !== -999 : data.hostAnswer !== -999;
-                    if (document.getElementById('opponent-status')) {
-                        document.getElementById('opponent-status').innerText = oppDone ? '🟢 ส่งแล้ว' : '⏳ กำลังคิด...';
+                if (data.status === 'playing' || data.status === 'result') {
+                    const oppDone = myRole === 'host'
+                        ? data.guestAnswer !== UNANSWERED
+                        : data.hostAnswer !== UNANSWERED;
+                    const oppEl = document.getElementById('opponent-status');
+                    if (oppEl && phase === 'playing') {
+                        oppEl.innerText = oppDone ? '🟢 ส่งแล้ว' : '⏳ กำลังคิด...';
                     }
-                    const bothDone = data.hostAnswer !== -999 && data.guestAnswer !== -999;
-                    if (bothDone && !resultShown) {
-                        resultShown = true;
-                        showResultScreen(data);
+
+                    if (bothAnswersIn(data)) {
+                        if (myRole === 'host' && data.status === 'playing' && !resultWriteSent) {
+                            resultWriteSent = true;
+                            roomRef().transaction(room => {
+                                if (!room || room.status !== 'playing') return;
+                                if (room.hostAnswer === UNANSWERED || room.guestAnswer === UNANSWERED) return;
+                                room.status = 'result';
+                                return room;
+                            }).catch(err => {
+                                console.error(err);
+                                resultWriteSent = false;
+                            });
+                        }
+                        maybeShowResult(data);
                     }
-                }
-
-                if (data.status === 'surrendered' && data.surrenderedBy && data.surrenderedBy !== myRole && !resultShown) {
-                    showOpponentSurrender(data.surrenderedBy);
-                }
-
-                // ✅ ตรวจสอบว่า guest กดปุ่มแล้วหรือยัง
-                if (myRole === 'host' && data.guestReadyForRematch && document.getElementById('rematch-btn')) {
-                    const rematchBtn = document.getElementById('rematch-btn');
-                    rematchBtn.disabled = false;
-                    rematchBtn.textContent = '🔁 เล่นอีกรอบ';
                 }
             });
+        }
+
+        function updateHostRematchButton(data) {
+            const rematchBtn = document.getElementById('rematch-btn');
+            if (!rematchBtn || myRole !== 'host' || data.status !== 'result') return;
+            rematchBtn.style.display = 'inline-block';
+            if (data.guestPresent === false) {
+                rematchBtn.disabled = true;
+                rematchBtn.textContent = 'คู่ต่อสู้ออกจากห้องแล้ว';
+                return;
+            }
+            if (data.guestReadyForRematch) {
+                rematchBtn.disabled = false;
+                rematchBtn.textContent = '🔁 เล่นอีกรอบ';
+            } else {
+                rematchBtn.disabled = true;
+                rematchBtn.textContent = '🔁 เล่นอีกรอบ (รอลูกห้อง...)';
+            }
+        }
+
+        function rematch1v1() {
+            if (!roomCode || !db) return;
+
+            if (myRole === 'guest') {
+                roomRef().update({ guestReadyForRematch: true })
+                    .then(() => {
+                        const btn = document.getElementById('guest-rematch-btn');
+                        btn.disabled = true;
+                        btn.textContent = '⏳ รอเจ้าของห้องเริ่มเกม...';
+                        document.getElementById('lobby-status').innerText = 'รอเจ้าของห้องเริ่มรอบใหม่...';
+                    })
+                    .catch(err => console.error('Failed to update guestReadyForRematch:', err));
+                return;
+            }
+
+            hostTriggerStart();
         }
 
         function hostTriggerStart() {
-            if (roomStatus === "playing" || roomStatus === "countdown") {
-    return;
-}
-            if (
-        document.getElementById('lobby-result-panel').style.display === 'block' ||
-        resultShown
-    ) {
-        if (!guestReadyForRematch) {
-            alert("รอลูกห้องกดเล่นอีกรอบก่อน");
-            return;
-        }
-    }
+            if (!db || !roomCode || myRole !== 'host' || startLock) return;
+            if (roomStatus === 'playing' || roomStatus === 'countdown') return;
 
-            
-            resultShown = false;
-            const s = getGameSettings();
-            const nums = generateNumbers(s.count);
-            const tgt = generateTarget(s.minTarget, s.maxTarget);
-            db.ref('rooms/' + roomCode).update({
-                status: 'countdown',
-                target: tgt,
-                numbers: nums.join(','),
-                hostAnswer: -999,
-                guestAnswer: -999,
-                hostExpr: '',
-                guestExpr: '',
-                surrenderedBy: '',
-                guestReadyForRematch: false  // ✅ รีเซ็ตค่า
-            });
+            const fromResult = roomStatus === 'result' || resultShown;
+            if (fromResult) {
+                const guestReady = !!(lastRoomData && lastRoomData.guestReadyForRematch && lastRoomData.guestPresent);
+                if (!guestReady) {
+                    alert('รอลูกห้องกดเล่นอีกรอบก่อน');
+                    return;
+                }
+            }
+
+            startLock = true;
+            resetRoundGuards();
+            const settings = getGameSettings();
+            const nums = generateNumbers(settings.count);
+            const tgt = generateTarget(settings.minTarget, settings.maxTarget);
+
+            roomRef().update(freshRoundFields(nums, tgt))
+                .catch(err => {
+                    console.error(err);
+                    showRoomError(err, 'start');
+                })
+                .finally(() => {
+                    startLock = false;
+                });
         }
 
         function runCountdown(tgt, nums) {
-            if (countdownRunning) return;
+            if (countdownRunning || phase === 'playing') return;
+            stopCountdown();
             countdownRunning = true;
-            db.ref('rooms/' + roomCode).off('value');
+            phase = 'countdown';
+            resultShown = false;
+            resultRoundKey = '';
+            resultWriteSent = false;
+            opponentLeftHandled = false;
             target = tgt;
             numbers = nums;
+            const gen = countdownGen;
+            document.getElementById('lobby-result-panel').style.display = 'none';
             changeScreen('screen-countdown');
             let count = 3;
             document.getElementById('countdown-number').innerText = count;
-            const cd = setInterval(() => {
+
+            countdownTimer = setInterval(() => {
+                if (gen !== countdownGen) return;
                 count--;
                 if (count > 0) {
                     document.getElementById('countdown-number').innerText = count;
-                } else {
-                    clearInterval(cd);
-                    setupGameScreen();
-                    if (isMultiplayer) {
-                        db.ref('rooms/' + roomCode).update({ status: 'playing' });
-                        listenToRoom();
-                    }
+                    return;
+                }
+                stopCountdown();
+                if (phase !== 'countdown') return;
+                setupGameScreen();
+                if (isMultiplayer && myRole === 'host' && roomCode && db) {
+                    roomRef().transaction(room => {
+                        if (!room || room.status !== 'countdown') return;
+                        room.status = 'playing';
+                        return room;
+                    }).catch(err => console.error(err));
                 }
             }, 1000);
         }
 
         function leaveRoom() {
+            leavingRoom = true;
+            stopCountdown();
+            stopGameTimer();
             if (roomCode && db) {
-                db.ref('rooms/' + roomCode).off('value');
-                if (myRole === 'host') db.ref('rooms/' + roomCode).remove();
-                else db.ref('rooms/' + roomCode).update({ guestPresent: false, status: 'waiting' });
+                const ref = roomRef();
+                ref.off('value');
+                ref.onDisconnect().cancel();
+                if (myRole === 'host') ref.remove();
+                else ref.update({ guestPresent: false, status: 'waiting', guestReadyForRematch: false });
             }
             roomCode = '';
             myRole = '';
             isHost = false;
-            countdownRunning = false;
-            resultShown = false;
-            guestClickedRematch = false;
-            clearInterval(gameTimer);
+            lastRoomData = null;
+            phase = 'menu';
+            resetRoundGuards();
             changeScreen('screen-mode');
             renderHistory();
+            leavingRoom = false;
+        }
+
+        function finishLocalExit() {
+            stopCountdown();
+            stopGameTimer();
+            if (db && roomCode) roomRef().off('value');
+            roomCode = '';
+            myRole = '';
+            isHost = false;
+            lastRoomData = null;
+            phase = 'menu';
         }
 
         function surrender() {
             if (!confirm('ยอมแพ้และกลับหน้าเมนู?')) return;
 
-            clearInterval(gameTimer);
+            stopCountdown();
+            stopGameTimer();
             answered = true;
-            countdownRunning = false;
+            phase = 'result';
 
-            if (isMultiplayer && roomCode && db) {
-                db.ref('rooms/' + roomCode).off('value');
-                const update = {
-                    status: 'surrendered',
-                    surrenderedBy: myRole
-                };
-                if (myRole === 'host') {
-                    update.hostAnswer = -999999;
-                    update.hostExpr = '(ยอมแพ้)';
-                } else {
-                    update.guestAnswer = -999999;
-                    update.guestExpr = '(ยอมแพ้)';
-                }
-                db.ref('rooms/' + roomCode).update(update)
-                    .catch(err => console.error(err))
-                    .finally(() => {
-                        saveGameHistory({
-                            mode: currentMode,
-                            type: '1v1',
-                            outcome: 'surrender',
-                            target: target,
-                            numbers: numbers.join(', '),
-                            myExpr: '(ยอมแพ้)',
-                            myValue: null,
-                            myDiff: null,
-                            note: 'คุณยอมแพ้กลางเกม'
-                        });
-                        document.getElementById('result-text').innerText = '🏳️ คุณยอมแพ้';
-                        document.getElementById('result-details').innerHTML = 'กลับหน้าเมนูเพื่อเล่นใหม่';
-                        changeScreen('screen-result');
-                        roomCode = '';
-                        myRole = '';
-                        isHost = false;
-                    });
-            } else {
+            if (!(isMultiplayer && roomCode && db)) {
                 changeScreen('screen-mode');
+                phase = 'menu';
+                return;
             }
+
+            const update = {
+                status: 'surrendered',
+                surrenderedBy: myRole,
+                guestReadyForRematch: false
+            };
+            if (myRole === 'host') {
+                update.hostAnswer = NO_ANSWER;
+                update.hostExpr = '(ยอมแพ้)';
+                update.hostPresent = false;
+            } else {
+                update.guestAnswer = NO_ANSWER;
+                update.guestExpr = '(ยอมแพ้)';
+                update.guestPresent = false;
+            }
+
+            const ref = roomRef();
+            ref.off('value');
+            ref.onDisconnect().cancel();
+            ref.update(update)
+                .catch(err => console.error(err))
+                .finally(() => {
+                    saveGameHistory({
+                        mode: currentMode,
+                        type: '1v1',
+                        outcome: 'surrender',
+                        target: target,
+                        numbers: numbers.join(', '),
+                        myExpr: '(ยอมแพ้)',
+                        myValue: null,
+                        myDiff: null,
+                        note: 'คุณยอมแพ้กลางเกม'
+                    });
+                    document.getElementById('result-text').innerText = '🏳️ คุณยอมแพ้';
+                    document.getElementById('result-details').innerHTML = 'กลับหน้าเมนูเพื่อเล่นใหม่';
+                    document.getElementById('rematch-btn').style.display = 'none';
+                    changeScreen('screen-result');
+                    finishLocalExit();
+                });
         }
 
         function showOpponentSurrender(who) {
+            if (resultShown) return;
             resultShown = true;
-            db.ref('rooms/' + roomCode).off('value');
-            clearInterval(gameTimer);
-            const label = who === 'host' ? 'เจ้าของห้อง' : 'ผู้เข้าร่วม';
+            opponentLeftHandled = true;
+            phase = 'result';
+            stopCountdown();
+            stopGameTimer();
 
+            const label = who === 'host' ? 'เจ้าของห้อง' : 'ผู้เข้าร่วม';
             saveGameHistory({
                 mode: currentMode,
                 type: '1v1',
@@ -789,33 +982,85 @@
             });
 
             document.getElementById('result-text').innerText = '🎉 คุณชนะ! (คู่ต่อสู้ยอมแพ้)';
-            document.getElementById('result-details').innerHTML = label + ' ยอมแพ้กลางเกม';
-
+            document.getElementById('result-details').innerHTML = escapeHtml(label) + ' ยอมแพ้กลางเกม';
+            const rematchBtn = document.getElementById('rematch-btn');
+            rematchBtn.style.display = 'inline-block';
+            rematchBtn.disabled = true;
+            rematchBtn.textContent = 'คู่ต่อสู้ออกจากห้องแล้ว';
             changeScreen('screen-result');
+        }
 
-            setTimeout(() => {
-                if (db && roomCode) {
-                    db.ref('rooms/' + roomCode).update({
-                        status: 'ready',
-                        surrenderedBy: '',
-                        hostAnswer: -999,
-                        guestAnswer: -999,
-                        hostExpr: '',
-                        guestExpr: '',
-                        guestReadyForRematch: false  // ✅ รีเซ็ต
-                    }).finally(() => listenToRoom());
-                }
-            }, 2000);
+        function handleOpponentLeft() {
+            if (opponentLeftHandled) return;
+            opponentLeftHandled = true;
+            resultShown = true;
+            phase = 'result';
+            stopCountdown();
+            stopGameTimer();
+
+            saveGameHistory({
+                mode: currentMode,
+                type: '1v1',
+                outcome: 'win',
+                target: target,
+                numbers: numbers.join(', '),
+                myExpr: document.getElementById('answer').value || '—',
+                myValue: myResult,
+                myDiff: myResult !== null ? Math.abs(target - myResult) : null,
+                note: 'คู่ต่อสู้ออกจากห้อง'
+            });
+
+            document.getElementById('result-text').innerText = '🎉 คุณชนะ! (คู่ต่อสู้ออกจากห้อง)';
+            document.getElementById('result-details').innerHTML = 'อีกฝั่งออกจากห้องหรือปิดหน้าเกม';
+            const rematchBtn = document.getElementById('rematch-btn');
+            rematchBtn.style.display = 'inline-block';
+            rematchBtn.disabled = true;
+            rematchBtn.textContent = 'คู่ต่อสู้ออกจากห้องแล้ว';
+            changeScreen('screen-result');
+        }
+
+        function handleRoomClosed() {
+            if (!roomCode || leavingRoom) return;
+            stopCountdown();
+            stopGameTimer();
+            roomCode = '';
+            myRole = '';
+            isHost = false;
+            lastRoomData = null;
+            phase = 'menu';
+            resetRoundGuards();
+            changeScreen('screen-mode');
+            alert('ห้องถูกปิดแล้ว');
+        }
+
+        function resultHtml(data, hostDiff, guestDiff) {
+            const hostVal = data.hostAnswer;
+            const guestVal = data.guestAnswer;
+            const hostText = hostVal === NO_ANSWER ? 'ไม่ส่ง' : hostVal;
+            const guestText = guestVal === NO_ANSWER ? 'ไม่ส่ง' : guestVal;
+            const hostGap = hostDiff === Infinity ? '—' : hostDiff;
+            const guestGap = guestDiff === Infinity ? '—' : guestDiff;
+            return `🎯 เป้าหมาย: <b>${escapeHtml(data.target)}</b> | ตัวเลข: <b>${escapeHtml(data.numbers)}</b><br><br>` +
+                `🔵 เจ้าของห้อง: <b>${escapeHtml(data.hostExpr || '—')}</b> → ${escapeHtml(hostText)} (ห่าง ${escapeHtml(hostGap)})<br>` +
+                `🔴 ผู้เข้าร่วม: <b>${escapeHtml(data.guestExpr || '—')}</b> → ${escapeHtml(guestText)} (ห่าง ${escapeHtml(guestGap)})<br><br>` +
+                `<i>ใครได้ผลลัพธ์ใกล้เป้าหมายที่สุด ชนะ!</i>`;
+        }
+
+        function maybeShowResult(data) {
+            const key = answerRoundKey(data);
+            if (resultRoundKey === key) return;
+            resultRoundKey = key;
+            resultShown = true;
+            phase = 'result';
+            stopGameTimer();
+            showResultScreen(data);
         }
 
         function showResultScreen(data) {
-            db.ref('rooms/' + roomCode).off('value');
-            clearInterval(gameTimer);
-
             const hostVal = data.hostAnswer;
             const guestVal = data.guestAnswer;
-            const hostDiff = hostVal === -999999 ? Infinity : Math.abs(data.target - hostVal);
-            const guestDiff = guestVal === -999999 ? Infinity : Math.abs(data.target - guestVal);
+            const hostDiff = hostVal === NO_ANSWER ? Infinity : Math.abs(data.target - hostVal);
+            const guestDiff = guestVal === NO_ANSWER ? Infinity : Math.abs(data.target - guestVal);
 
             let title;
             let outcome;
@@ -841,81 +1086,58 @@
                 target: data.target,
                 numbers: data.numbers,
                 myExpr: myExpr || '—',
-                myValue: myVal === -999999 ? null : myVal,
+                myValue: myVal === NO_ANSWER ? null : myVal,
                 myDiff: myDiff === Infinity ? null : myDiff,
-                note: `ห้อง ${roomCode}`
+                note: 'ห้อง ' + roomCode
             });
 
-            // ========== ✅ HOST → screen-result, GUEST → screen-lobby ==========
+            const details = resultHtml(data, hostDiff, guestDiff);
+
             if (myRole === 'host') {
                 document.getElementById('result-text').innerText = title;
-                document.getElementById('result-details').innerHTML =
-                    `🎯 เป้าหมาย: <b>${data.target}</b> | ตัวเลข: <b>${data.numbers}</b><br><br>` +
-                    `🔵 เจ้าของห้อง: <b>${data.hostExpr || '—'}</b> → ${hostVal === -999999 ? 'ไม่ส่ง' : hostVal} (ห่าง ${hostDiff === Infinity ? '—' : hostDiff})<br>` +
-                    `🔴 ผู้เข้าร่วม: <b>${data.guestExpr || '—'}</b> → ${guestVal === -999999 ? 'ไม่ส่ง' : guestVal} (ห่าง ${guestDiff === Infinity ? '—' : guestDiff})<br><br>` +
-                    `<i>ใครได้ผลลัพธ์ใกล้เป้าหมายที่สุด ชนะ!</i>`;
-                
-                const rematchBtn = document.getElementById('rematch-btn');
-                if (rematchBtn) {
-                    rematchBtn.style.display = 'inline-block';
-                    rematchBtn.textContent = '🔁 เล่นอีกรอบ (รอลูกห้อง...)';
-                    rematchBtn.disabled = true;  // ✅ ปิดใช้งาน เพราะว่ายังไม่มี guest กดปุ่ม
-                }
-
-                guestClickedRematch = false;
+                document.getElementById('result-details').innerHTML = details;
+                updateHostRematchButton(Object.assign({}, data, { status: 'result' }));
                 changeScreen('screen-result');
             } else {
-                // GUEST → แสดงผลในหน้า lobby
-                const resultPanel = document.getElementById('lobby-result-panel');
-                const resultTitle = document.getElementById('lobby-result-title');
-                const resultContent = document.getElementById('lobby-result-content');
-
-                resultTitle.innerText = title;
-                resultContent.innerHTML =
-                    `🎯 เป้าหมาย: <b>${data.target}</b> | ตัวเลข: <b>${data.numbers}</b><br><br>` +
-                    `🔵 เจ้าของห้อง: <b>${data.hostExpr || '—'}</b> → ${hostVal === -999999 ? 'ไม่ส่ง' : hostVal} (ห่าง ${hostDiff === Infinity ? '—' : hostDiff})<br>` +
-                    `🔴 คุณ: <b>${data.guestExpr || '—'}</b> → ${guestVal === -999999 ? 'ไม่ส่ง' : guestVal} (ห่าง ${guestDiff === Infinity ? '—' : guestDiff})<br><br>` +
-                    `<i>ใครได้ผลลัพธ์ใกล้เป้าหมายที่สุด ชนะ!</i>`;
-
+                document.getElementById('lobby-result-title').innerText = title;
+                document.getElementById('lobby-result-content').innerHTML = details;
                 const guestRematchBtn = document.getElementById('guest-rematch-btn');
-                if (guestRematchBtn) {
-                    guestRematchBtn.disabled = false;
-                    guestRematchBtn.textContent = '🔁 เล่นอีกรอบ';
-                }
-
-                resultPanel.style.display = 'block';
+                guestRematchBtn.disabled = !data.guestPresent;
+                guestRematchBtn.textContent = data.guestReadyForRematch
+                    ? '⏳ รอเจ้าของห้องเริ่มเกม...'
+                    : '🔁 เล่นอีกรอบ';
+                document.getElementById('lobby-result-panel').style.display = 'block';
                 document.getElementById('lobby-status').innerText = 'เกมจบแล้ว! กดปุ่มเล่นอีกรอบเพื่อให้เจ้าของห้องเริ่มเกมได้';
-                guestClickedRematch = false;
+                document.getElementById('start-game-btn').style.display = 'none';
                 changeScreen('screen-lobby');
             }
-
-            // ===== ไม่อัปเดต status ให้ ready ทันที ให้รอว่า guest กดปุ่มก่อน =====
         }
 
         function backToMenu() {
             if (isMultiplayer && roomCode) leaveRoom();
             else {
-                resultShown = false;
+                phase = 'menu';
+                resetRoundGuards();
                 changeScreen('screen-mode');
             }
             renderHistory();
         }
 
-        // ── Game Core ──
-
         function startSinglePlayerGame() {
-            const s = getGameSettings();
-            numbers = generateNumbers(s.count);
-            target = generateTarget(s.minTarget, s.maxTarget);
+            const settings = getGameSettings();
+            numbers = generateNumbers(settings.count);
+            target = generateTarget(settings.minTarget, settings.maxTarget);
+            phase = 'playing';
             setupGameScreen();
         }
 
         function setupGameScreen() {
+            phase = 'playing';
             countdownRunning = false;
             answered = false;
             myResult = null;
-            const s = getGameSettings();
-            timeLeft = s.time;
+            const settings = getGameSettings();
+            timeLeft = settings.time;
 
             document.getElementById('nums').textContent = numbers.join(', ');
             document.getElementById('target').textContent = target;
@@ -930,12 +1152,12 @@
             setupNumberPad();
             changeScreen('screen-game');
 
-            clearInterval(gameTimer);
+            stopGameTimer();
             gameTimer = setInterval(() => {
                 timeLeft--;
                 document.getElementById('time').textContent = timeLeft;
                 if (timeLeft <= 0) {
-                    clearInterval(gameTimer);
+                    stopGameTimer();
                     submitAnswer(true);
                 }
             }, 1000);
@@ -944,23 +1166,23 @@
         function setupSymbols() {
             const div = document.getElementById('symbols');
             div.innerHTML = '';
-            const base = ['+', '-', '*', '/', '^', '(', ')'];
-            base.forEach(sym => {
-                div.innerHTML += `<button onclick="addSymbol('${sym}')">${sym}</button>`;
+            const base = [['+', '+'], ['-', '−'], ['*', '×'], ['/', '÷'], ['^', '^'], ['(', '('], [')', ')']];
+            base.forEach(pair => {
+                div.innerHTML += `<button type="button" onclick="addSymbol('${pair[0]}')">${pair[1]}</button>`;
             });
             if (currentMode === 'advanced') {
-                div.innerHTML += `<button onclick="addSymbol('!')">!</button>`;
-                div.innerHTML += `<button onclick="addSymbol('√')">√</button>`;
+                div.innerHTML += `<button type="button" onclick="addSymbol('!')">!</button>`;
+                div.innerHTML += `<button type="button" onclick="addSymbol('√')">√</button>`;
             }
         }
 
         function setupNumberPad() {
             const pad = document.getElementById('numberPad');
             pad.innerHTML = '';
-            for (let i = 1; i <= 9; i++) {
-                pad.innerHTML += `<button onclick="addSymbol('${i}')">${i}</button>`;
-            }
-            pad.innerHTML += `<button onclick="deleteOne()">⌫</button>`;
+            numbers.forEach(n => {
+                pad.innerHTML += `<button type="button" onclick="addSymbol('${n}')">${n}</button>`;
+            });
+            pad.innerHTML += `<button type="button" onclick="deleteOne()">⌫</button>`;
         }
 
         function addSymbol(sym) {
@@ -975,18 +1197,48 @@
         }
 
         function factorial(n) {
-            if (n < 0 || n > 6) throw new Error('Invalid factorial');
-            let r = 1;
-            for (let i = 2; i <= n; i++) r *= i;
-            return r;
+            if (!Number.isInteger(n) || n < 0 || n > 6) throw new Error('แฟกทอเรียลใช้ได้เฉพาะจำนวนเต็ม 0–6');
+            let result = 1;
+            for (let i = 2; i <= n; i++) result *= i;
+            return result;
         }
 
-        function validateNumbers(input) {
-            const used = input.match(/\d+/g);
-            if (!used) return false;
-            const temp = [...numbers];
+        function cleanedExpression(input) {
+            return String(input || '').replace(/\s+/g, '');
+        }
+
+        function assertAllowedChars(input) {
+            const expr = cleanedExpression(input);
+            if (!expr) throw new Error('กรุณาสร้างสมการ');
+            if (!/^[\d+\-*/^()!√]+$/.test(expr)) throw new Error('ใช้ได้แค่ตัวเลขและเครื่องหมาย ไม่มีจุดทศนิยม');
+            if (currentMode !== 'advanced' && /[!√]/.test(expr)) throw new Error('โหมดนี้ใช้ √ และ ! ไม่ได้');
+            if ((expr.match(/!/g) || []).length > 1 || (expr.match(/√/g) || []).length > 1) {
+                throw new Error('ใช้ ! และ √ ได้อย่างละ 1 ครั้ง');
+            }
+            return expr;
+        }
+
+        function usedNumbers(expr) {
+            const used = [];
+            let i = 0;
+            while (i < expr.length) {
+                if (/\d/.test(expr[i])) {
+                    const start = i;
+                    while (i < expr.length && /\d/.test(expr[i])) i++;
+                    used.push(parseInt(expr.slice(start, i), 10));
+                } else {
+                    i++;
+                }
+            }
+            return used;
+        }
+
+        function validateNumbers(expr) {
+            const used = usedNumbers(expr);
+            if (used.length === 0) return false;
+            const temp = numbers.slice();
             for (const num of used) {
-                const idx = temp.indexOf(parseInt(num, 10));
+                const idx = temp.indexOf(num);
                 if (idx === -1) return false;
                 temp.splice(idx, 1);
             }
@@ -994,85 +1246,189 @@
         }
 
         function evaluateExpression(rawInput) {
-            let input = rawInput;
+            const expr = assertAllowedChars(rawInput);
+            let i = 0;
 
-            if (currentMode === 'advanced') {
-                if ((input.match(/!/g) || []).length > 1 || (input.match(/√/g) || []).length > 1) {
-                    throw new Error('ใช้ ! และ √ ได้อย่างละ 1 ครั้ง');
+            function peek() { return expr[i]; }
+            function consume() { return expr[i++]; }
+
+            function parsePrimary() {
+                if (peek() === '+' || peek() === '-') {
+                    const op = consume();
+                    const value = parsePrimary();
+                    return op === '-' ? -value : value;
                 }
-                input = input.replace(/√(\d+)/g, 'Math.sqrt($1)');
-                input = input.replace(/(\d+)!/g, 'factorial($1)');
+                if (peek() === '√') {
+                    consume();
+                    const value = parsePrimary();
+                    if (value < 0) throw new Error('รูทของจำนวนลบไม่ได้');
+                    return Math.sqrt(value);
+                }
+                if (peek() === '(') {
+                    consume();
+                    const value = parseExpr();
+                    if (peek() !== ')') throw new Error('วงเล็บไม่ครบ');
+                    consume();
+                    return applyFactorial(value);
+                }
+                if (!peek() || !/\d/.test(peek())) throw new Error('สมการไม่ถูกต้อง');
+                const start = i;
+                while (i < expr.length && /\d/.test(expr[i])) i++;
+                return applyFactorial(parseInt(expr.slice(start, i), 10));
             }
 
-            input = input.replace(/\^/g, '**');
-            return eval(input);
+            function applyFactorial(value) {
+                if (peek() !== '!') return value;
+                consume();
+                return factorial(value);
+            }
+
+            function parsePow() {
+                let value = parsePrimary();
+                if (peek() === '^') {
+                    consume();
+                    return Math.pow(value, parsePow());
+                }
+                return value;
+            }
+
+            function parseMul() {
+                let value = parsePow();
+                while (peek() === '*' || peek() === '/') {
+                    const op = consume();
+                    const right = parsePow();
+                    if (op === '/' && right === 0) throw new Error('หารด้วยศูนย์ไม่ได้');
+                    value = op === '*' ? value * right : value / right;
+                }
+                return value;
+            }
+
+            function parseExpr() {
+                let value = parseMul();
+                while (peek() === '+' || peek() === '-') {
+                    const op = consume();
+                    const right = parseMul();
+                    value = op === '+' ? value + right : value - right;
+                }
+                return value;
+            }
+
+            const result = parseExpr();
+            if (i !== expr.length) throw new Error('สมการไม่ถูกต้อง');
+            if (!Number.isFinite(result)) throw new Error('ผลลัพธ์ไม่ถูกต้อง');
+            return result;
         }
 
-        function submitAnswer(timedOut = false) {
+        function submitAnswer(timedOut) {
             if (answered) return;
 
             const rawInput = document.getElementById('answer').value.trim();
             const msg = document.getElementById('game-msg');
 
-            if (!timedOut && !rawInput) {
-                msg.textContent = '❌ กรุณาสร้างสมการ';
+            if (!timedOut) {
+                let expr;
+                try {
+                    expr = assertAllowedChars(rawInput);
+                } catch (e) {
+                    msg.textContent = '❌ ' + e.message;
+                    return;
+                }
+                if (!validateNumbers(expr)) {
+                    msg.textContent = '❌ ต้องใช้ตัวเลขจากชุดครบทุกตัว และใช้แต่ละตัวครั้งเดียว';
+                    return;
+                }
+                let value;
+                try {
+                    value = evaluateExpression(expr);
+                } catch (e) {
+                    msg.textContent = '❌ ' + (e.message || 'สมการไม่ถูกต้อง');
+                    return;
+                }
+                acceptAnswer(expr, value, false);
                 return;
             }
 
-            if (!timedOut && !validateNumbers(rawInput)) {
-                msg.textContent = '❌ ต้องใช้ตัวเลขจากชุดครบทุกตัว และใช้แต่ละตัวครั้งเดียว';
-                return;
+            let value = null;
+            let expr = '';
+            if (rawInput) {
+                try {
+                    expr = assertAllowedChars(rawInput);
+                    if (validateNumbers(expr)) value = evaluateExpression(expr);
+                    else expr = '';
+                } catch (e) {
+                    expr = '';
+                    value = null;
+                }
             }
-
-            answered = true;
-            clearInterval(gameTimer);
-
-            try {
-                myResult = evaluateExpression(rawInput);
-            } catch (e) {
-                msg.textContent = '❌ สมการไม่ถูกต้อง: ' + e.message;
-                answered = false;
-                return;
-            }
-
-            document.getElementById('submit-btn').disabled = true;
-            document.getElementById('my-status').innerText = '🟢 ส่งแล้ว';
-
-            if (isMultiplayer) {
-                const field = myRole === 'host' ? 'hostAnswer' : 'guestAnswer';
-                const exprField = myRole === 'host' ? 'hostExpr' : 'guestExpr';
-                const update = {};
-                update[field] = myResult;
-                update[exprField] = rawInput;
-                db.ref('rooms/' + roomCode).update(update)
-                    .catch(err => console.error('Failed to submit answer:', err));
-            } else {
-                const diff = Math.abs(target - myResult);
-                msg.textContent = `✅ ผลลัพธ์: ${myResult} (ห่าง ${diff})`;
-
-                saveGameHistory({
-                    mode: currentMode,
-                    type: 'single',
-                    outcome: diff === 0 ? 'perfect' : 'done',
-                    target: target,
-                    numbers: numbers.join(', '),
-                    myExpr: rawInput,
-                    myValue: myResult,
-                    myDiff: diff,
-                    note: diff === 0 ? 'Perfect!' : null
-                });
-
-                setTimeout(() => {
-                    document.getElementById('result-text').innerText = diff === 0 ? '🎉 Perfect!' : '✅ เสร็จสิ้น';
-                    document.getElementById('result-details').innerHTML =
-                        `🎯 เป้าหมาย: <b>${target}</b> | ตัวเลข: <b>${numbers.join(', ')}</b><br><br>` +
-                        `สมการ: <b>${rawInput}</b><br>` +
-                        `ผลลัพธ์: <b>${myResult}</b><br>` +
-                        `ห่าง: <b>${diff}</b>`;
-                    changeScreen('screen-result');
-                }, 1500);
-            }
+            acceptAnswer(expr, value, true);
         }
+
+        function acceptAnswer(expr, value, timedOut) {
+            if (answered) return;
+            answered = true;
+            stopGameTimer();
+            myResult = value;
+            document.getElementById('submit-btn').disabled = true;
+            document.getElementById('my-status').innerText = value === null ? '⏰ หมดเวลา' : '🟢 ส่งแล้ว';
+
+            if (!isMultiplayer) {
+                showSingleResult(expr, value, timedOut && value === null);
+                return;
+            }
+
+            const update = {};
+            if (myRole === 'host') {
+                update.hostAnswer = value === null ? NO_ANSWER : value;
+                update.hostExpr = expr || (value === null ? '(หมดเวลา)' : '');
+            } else {
+                update.guestAnswer = value === null ? NO_ANSWER : value;
+                update.guestExpr = expr || (value === null ? '(หมดเวลา)' : '');
+            }
+            roomRef().update(update)
+                .catch(err => console.error('Failed to submit answer:', err));
+        }
+
+        function showSingleResult(expr, value, timedOut) {
+            resultShown = true;
+            phase = 'result';
+            let title;
+            let details;
+            let outcome = 'done';
+
+            if (value === null || timedOut) {
+                title = '⏰ หมดเวลา!';
+                details = `เป้าหมาย: <b>${escapeHtml(target)}</b><br>ไม่ได้ส่งคำตอบที่ถูกต้อง`;
+                outcome = 'timeout';
+            } else {
+                const diff = Math.abs(target - value);
+                outcome = diff === 0 ? 'perfect' : 'done';
+                title = diff === 0 ? '🎯 PERFECT! ตรงเป้า!' : '🎉 จบรอบ!';
+                details =
+                    `สมการ: <b>${escapeHtml(expr)}</b><br>` +
+                    `ผลลัพธ์: <b>${escapeHtml(value)}</b><br>` +
+                    `เป้าหมาย: <b>${escapeHtml(target)}</b><br>` +
+                    `ห่างจากเป้า: <b>${escapeHtml(diff)}</b> แต้ม`;
+            }
+
+            saveGameHistory({
+                mode: currentMode,
+                type: 'single',
+                outcome: outcome,
+                target: target,
+                numbers: numbers.join(', '),
+                myExpr: expr || '—',
+                myValue: value,
+                myDiff: value !== null ? Math.abs(target - value) : null
+            });
+
+            document.getElementById('result-text').innerText = title;
+            document.getElementById('result-details').innerHTML = details;
+            document.getElementById('rematch-btn').style.display = 'none';
+            changeScreen('screen-result');
+        }
+
+        renderHistory();
     </script>
+
 </body>
 </html>
