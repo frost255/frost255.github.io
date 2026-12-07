@@ -629,21 +629,21 @@
             function tryCreate() {
                 attempts++;
                 const code = generateRoomCode();
-                return db.ref('rooms/' + code).transaction(current => {
-                    if (current !== null) return;
-                    return payload;
-                }).then(result => {
-                    if (!result.committed) {
+                const ref = db.ref('rooms/' + code);
+                return ref.once('value').then(snap => {
+                    if (snap.exists()) {
                         if (attempts >= 6) throw new Error('สร้างห้องไม่สำเร็จ ลองอีกครั้ง');
                         return tryCreate();
                     }
-                    roomCode = code;
-                    myRole = 'host';
-                    isHost = true;
-                    isMultiplayer = true;
-                    resetRoundGuards();
-                    document.getElementById('room-setup-msg').textContent = '';
-                    enterLobby('กำลังรอผู้เล่นคนที่ 2...');
+                    return ref.set(payload).then(() => {
+                        roomCode = code;
+                        myRole = 'host';
+                        isHost = true;
+                        isMultiplayer = true;
+                        resetRoundGuards();
+                        document.getElementById('room-setup-msg').textContent = '';
+                        enterLobby('กำลังรอผู้เล่นคนที่ 2...');
+                    });
                 });
             }
 
@@ -664,23 +664,32 @@
             setRoomButtonsLoading(true);
             document.getElementById('room-setup-msg').textContent = 'กำลังเข้าห้อง...';
 
-            db.ref('rooms/' + input).transaction(room => {
-                if (!room) return;
-                if (room.status !== 'waiting' || room.guestPresent) return;
-                room.guestPresent = true;
-                room.status = 'ready';
-                room.guestReadyForRematch = false;
-                return room;
-            }).then(result => {
-                if (!result.committed) {
-                    throw new Error(result.snapshot.exists() ? 'ห้องนี้เริ่มเกมแล้วหรือเต็มแล้ว' : 'ไม่พบห้องนี้');
+            const ref = db.ref('rooms/' + input);
+            ref.once('value').then(snap => {
+                if (!snap.exists()) throw new Error('ไม่พบห้องนี้');
+                const data = snap.val() || {};
+                if (data.status !== 'waiting' || data.guestPresent) {
+                    throw new Error('ห้องนี้เริ่มเกมแล้วหรือเต็มแล้ว');
                 }
-                const data = result.snapshot.val();
+                currentMode = data.mode || 'normal';
+                return ref.transaction(room => {
+                    const current = room || data;
+                    if (!current || current.status !== 'waiting' || current.guestPresent) return;
+                    return Object.assign({}, current, {
+                        guestPresent: true,
+                        status: 'ready',
+                        guestReadyForRematch: false
+                    });
+                });
+            }).then(result => {
+                if (!result || !result.committed || !result.snapshot.exists()) {
+                    throw new Error('ห้องนี้เริ่มเกมแล้วหรือเต็มแล้ว');
+                }
                 roomCode = input;
                 myRole = 'guest';
                 isHost = false;
                 isMultiplayer = true;
-                currentMode = data.mode || 'normal';
+                currentMode = result.snapshot.val().mode || currentMode;
                 resetRoundGuards();
                 document.getElementById('room-setup-msg').textContent = '';
                 enterLobby('เชื่อมต่อแล้ว! รอเจ้าของห้องเริ่มเกม...');
